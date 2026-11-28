@@ -1,12 +1,15 @@
 name: Publish SwuScan card data
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
     paths:
       - src/main/resources/human_readable_full_collection_*.csv
       - src/main/resources/images/**
+      - src/main/java/Main.java
+      - scripts/package_card_data.py
 
 permissions:
   contents: write

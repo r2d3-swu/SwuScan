@@ -13,11 +13,11 @@ import zipfile
 from pathlib import Path
 
 
-SETS = ("SOR", "SHD", "TWI", "JTL", "LOF", "SEC", "LAW", "ASH", "HMW")
 ROOT = Path(__file__).resolve().parents[1]
 RESOURCE_ROOT = ROOT / "src" / "main" / "resources"
 CSV_ROOT = RESOURCE_ROOT
 IMAGE_ROOT = RESOURCE_ROOT / "images"
+SET_CODE_PATTERN = re.compile(r"[A-Z0-9]{3,8}")
 
 
 class BundleError(Exception):
@@ -113,7 +113,7 @@ def render_csv(fieldnames: list[str], rows: list[dict[str, str]]) -> str:
     return output.getvalue()
 
 
-def validate_supported_sets() -> None:
+def discover_sets() -> tuple[str, ...]:
     main_path = ROOT / "src" / "main" / "java" / "Main.java"
     if not main_path.is_file():
         raise BundleError(f"Missing desktop set declaration: {main_path.relative_to(ROOT)}")
@@ -125,21 +125,39 @@ def validate_supported_sets() -> None:
     if declaration is None:
         raise BundleError("Could not read the supported set list from Main.java")
 
-    declared_sets = tuple(re.findall(r'"([A-Z]{3})"', declaration.group(1)))
+    declared_sets = tuple(re.findall(r'"([A-Z0-9]{3,8})"', declaration.group(1)))
     if declared_sets[:1] == ("ALL",):
         declared_sets = declared_sets[1:]
-    if declared_sets != SETS:
-        raise BundleError(
-            "Packager set list does not match Main.java: "
-            f"packager={SETS}, desktop={declared_sets}"
+
+    csv_sets = set()
+    for csv_path in CSV_ROOT.glob("human_readable_full_collection_*.csv"):
+        match = re.fullmatch(
+            r"human_readable_full_collection_([a-z0-9]{3,8})\.csv", csv_path.name
         )
+        if match:
+            csv_sets.add(match.group(1).upper())
+    if not csv_sets:
+        raise BundleError("No supported set CSV files found")
+    missing_declared_sets = sorted(set(declared_sets).difference(csv_sets))
+    if missing_declared_sets:
+        raise BundleError(
+            "Missing CSV files for configured sets: " + ", ".join(missing_declared_sets)
+        )
+
+    # Retain the desktop's configured order and append newly added data sets.
+    ordered_sets = [code for code in declared_sets if code in csv_sets]
+    ordered_sets.extend(sorted(csv_sets.difference(ordered_sets)))
+    for code in ordered_sets:
+        if not SET_CODE_PATTERN.fullmatch(code):
+            raise BundleError(f"Invalid set code: {code}")
+    return tuple(ordered_sets)
 
 
 def create_bundle(source_commit: str, output_path: Path) -> dict[str, int]:
     if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", source_commit):
         raise BundleError("source commit must be a full 40- or 64-character Git SHA")
 
-    validate_supported_sets()
+    sets = discover_sets()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     manifest = {
         "formatVersion": 1,
@@ -151,7 +169,7 @@ def create_bundle(source_commit: str, output_path: Path) -> dict[str, int]:
     }
     counts: dict[str, int] = {}
     prepared_sets = []
-    for set_code in SETS:
+    for set_code in sets:
         fieldnames, rows, numbers = load_normal_rows(set_code)
         images = find_normal_images(set_code, numbers)
         prepared_sets.append((set_code, fieldnames, rows, images))
